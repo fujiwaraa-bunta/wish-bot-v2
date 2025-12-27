@@ -7,10 +7,9 @@ from pathlib import Path
 from typing import Dict, List, Any
 
 from telegram import Update, ReplyKeyboardMarkup, ReplyKeyboardRemove
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, CallbackContext
+from telegram.ext import Application, CommandHandler, MessageHandler, CallbackContext, filters
 
 TOKEN = os.environ.get("BOT_TOKEN", "")
-
 DATA_FILE = Path("wishes.json")
 
 WISH_RESPONSES = [
@@ -30,21 +29,26 @@ WISH_RESPONSES = [
     "Каждое желание — это послание, которое ты отправляешь в космос. Вселенная обязательно отреагирует, и ты увидишь, как всё, что тебе нужно, придёт в своё время.",
 ]
 
-WISH_KEYWORDS = ["хочу", "мечтаю", "Хочу", "чтобы"]
+WISH_KEYWORDS = ["хочу", "мечтаю", "чтобы"]
 
 WISHES: Dict[str, List[Dict[str, Any]]] = {}
 PENDING_CONFIRM: Dict[str, str] = {}
 
-async def load_data(app=None):
+
+async def load_data():
     global WISHES
     if not DATA_FILE.exists():
         WISHES = {}
         return
+
     loop = asyncio.get_running_loop()
 
     def read():
-        with DATA_FILE.open("r", encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with DATA_FILE.open("r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
 
     WISHES = await loop.run_in_executor(None, read)
 
@@ -65,8 +69,8 @@ def next_id(user_id: str) -> int:
 
 async def start(update: Update, context: CallbackContext):
     await update.message.reply_text(
-        "Привет. Иногда, чтобы мечта сбылась, важно не только верить, но и произнести её вслух или записать. Здесь можно загадывать желания и отслеживать их исполнение."
-        "Просто напиши желание словами «хочу» или «мечтаю»."
+        "Здесь можно загадывать желания и отслеживать их исполнение.\n"
+        "Просто напиши желание со словами «хочу» или «мечтаю»."
     )
 
 
@@ -75,13 +79,21 @@ async def mywishes(update: Update, context: CallbackContext):
     wishes = WISHES.get(user_id, [])
 
     if not wishes:
-        await update.message.reply_text("У тебя пока нет сохранённых желаний.")
+        await update.message.reply_text("Список желаний пуст.")
         return
 
     text = "Твои желания:\n\n"
     for w in wishes:
-        status = "✅ Исполнилось" if w["status"] == "done" else "🕓 В процессе" if w["status"] == "active" else "❌ Не актуально"
-        text += f"{w['id']}. {w['text']}\n{status}\n\n"
+        status = w.get("status", "active")
+
+        if status == "done":
+            s = "✅ Исполнено"
+        elif status == "cancelled":
+            s = "❌ Не актуально"
+        else:
+            s = "🟡 В процессе"
+
+        text += f"{w['id']}. {w['text']} — {s}\n\n"
 
     await update.message.reply_text(text)
 
@@ -102,14 +114,12 @@ async def set_status(update: Update, context: CallbackContext):
             if new_status == "done":
                 w["status"] = "done"
                 w["done_time"] = datetime.datetime.utcnow().isoformat()
-                await save_data()
-                await update.message.reply_text("Желание отмечено как исполненное 🎉")
-                return
             elif new_status == "cancel":
                 w["status"] = "cancelled"
-                await save_data()
-                await update.message.reply_text("Желание помечено как неактуальное.")
-                return
+
+            await save_data()
+            await update.message.reply_text("Статус обновлён ✔")
+            return
 
     await update.message.reply_text("Желание не найдено.")
 
@@ -121,6 +131,7 @@ async def handle_text(update: Update, context: CallbackContext):
     if user_id in PENDING_CONFIRM:
         if text == "да":
             wish_text = PENDING_CONFIRM.pop(user_id)
+
             wish = {
                 "id": next_id(user_id),
                 "text": wish_text,
@@ -128,8 +139,10 @@ async def handle_text(update: Update, context: CallbackContext):
                 "status": "active",
                 "done_time": None,
             }
+
             WISHES.setdefault(user_id, []).append(wish)
             await save_data()
+
             await update.message.reply_text(
                 "Желание добавлено в список ✨",
                 reply_markup=ReplyKeyboardRemove()
@@ -145,33 +158,33 @@ async def handle_text(update: Update, context: CallbackContext):
             return
 
     if any(k in text for k in WISH_KEYWORDS):
-        response = random.choice(WISH_RESPONSES)
-        await update.message.reply_text(response)
+        await update.message.reply_text(random.choice(WISH_RESPONSES))
 
-        keyboard = ReplyKeyboardMarkup([["Да", "Нет"]], resize_keyboard=True, one_time_keyboard=True)
+        keyboard = ReplyKeyboardMarkup([["Да", "Нет"]], resize_keyboard=True)
         await update.message.reply_text(
-            "Хочешь добавить это желание в список для отслеживания?",
+            "Добавить это желание в список для отслеживания?",
             reply_markup=keyboard
         )
 
         PENDING_CONFIRM[user_id] = update.message.text
 
 
-def main():
+async def main():
     if not TOKEN:
         print("BOT_TOKEN не задан")
         return
 
     app = Application.builder().token(TOKEN).build()
 
+    await load_data()
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("моижелания", mywishes))
     app.add_handler(CommandHandler("status", set_status))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
 
-    app.post_init = load_data
-    app.run_polling()
+    await app.run_polling()
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
